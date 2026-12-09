@@ -1,0 +1,1 @@
+# Alfred--Crack-Browser-Companion
