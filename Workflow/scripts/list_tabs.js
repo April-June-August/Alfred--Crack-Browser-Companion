@@ -11,11 +11,15 @@ function settings() {
         unpinned:env('includeUnpinnedTabs','1')==='1', spaces:env('includeSpaces','1')==='1',
         folders:env('includeFolders','1')==='1'};
 }
+// Each Apple Event costs a fixed round trip, so read one property of every
+// window (and every Space) per event instead of walking windows one by one.
 function snapshot(app) {
-    return app.windows().map(function(w) {
-        var spaces=w.spaces.id(), active='';
-        if(spaces.length) active=w.activeSpace.id();
-        return {id:w.id(), active:active, spaces:spaces};
+    var W=app.windows,ids=W.id(),spaces=W.spaces.id(),active;
+    try {active=W.activeSpace.id();} catch(e) {active=null;}
+    return ids.map(function(id,i) {
+        var s=spaces[i]||[],a='';
+        if(s.length) a=active?active[i]:app.windows.byId(id).activeSpace.id();
+        return {id:id, active:a||'', spaces:s};
     });
 }
 function cacheKey(state, config) {
@@ -23,40 +27,50 @@ function cacheKey(state, config) {
 }
 function cachePath() { return env('alfred_workflow_cache',ObjC.unwrap($.NSTemporaryDirectory())+'CrackBrowserCompanion')+'/static_tabs.cache'; }
 function collect(app,state,cfg,spacesOnly) {
-    var data=[],folderScripting=true;
-    state.forEach(function(context) {
-        var w=app.windows.byId(context.id);
-        var names=w.spaces.title();
-        if(!spacesOnly && (cfg.top || (!context.spaces.length && cfg.unpinned))) addTabs(w.tabs,'','',true);
-        context.spaces.forEach(function(sid,i) {
-            var title=names[i]||'Untitled Space';
-            if(cfg.spaces) data.push({type:'space',id:sid,window:context.id,space:sid,spaceTitle:title,title:title,url:''});
-            if(spacesOnly) return;
-            if(cfg.folders) addFolders(w.spaces.byId(sid),sid,title);
-            var tabs=w.spaces.byId(sid).tabs;
-            addTabs(tabs,sid,title,false);
-        });
+    var data=[],W=app.windows,names=W.spaces.title();
+    var tabs,folders,favorites;
+    if(!spacesOnly) {
+        // [window][Space][tab]: one event per property for every Space.
+        var t=W.spaces.tabs;
+        tabs={ids:t.id(),titles:t.title(),urls:t.url(),locations:t.location()};
         // `folders of space` lists every folder of the Space, nested ones included,
         // in sidebar order; `path` is [Space, containing folders…, folder].
-        function addFolders(space,sid,title) {
-            if(!folderScripting) return;
-            var ids,paths;
-            // A Crack build without folder scripting: list everything else.
-            try {
-                var folders=space.folders;ids=folders.id();paths=folders.path();
-                if(!Array.isArray(ids) || !Array.isArray(paths)) throw Error('No folder list');
-            } catch(e) {folderScripting=false;return;}
-            ids.forEach(function(id,i) {
-                var path=paths[i]||[];
+        // A Crack build without folder scripting: list everything else.
+        if(cfg.folders) try {
+            var f=W.spaces.folders;folders={ids:f.id(),paths:f.path()};
+            if(!Array.isArray(folders.ids) || !Array.isArray(folders.paths)) throw Error('No folder list');
+        } catch(e) {folders=null;}
+        // A window's own tabs repeat every Space's tabs; only its Favorites are new.
+        if(cfg.top) {
+            var fav=W.tabs.whose({location:'topApp'});
+            favorites={ids:fav.id(),titles:fav.title(),urls:fav.url()};
+        }
+    }
+    state.forEach(function(context,wi) {
+        if(!spacesOnly) {
+            if(context.spaces.length) {
+                if(cfg.top) addTabs(favorites.ids[wi],favorites.titles[wi],favorites.urls[wi],null,'','');
+            } else if(cfg.top || cfg.unpinned) {
+                // A window without Spaces (Little Crack) lists its tabs directly.
+                var wt=app.windows.byId(context.id).tabs;
+                addTabs(wt.id(),wt.title(),wt.url(),wt.location(),'','');
+            }
+        }
+        context.spaces.forEach(function(sid,si) {
+            var title=names[wi][si]||'Untitled Space';
+            if(cfg.spaces) data.push({type:'space',id:sid,window:context.id,space:sid,spaceTitle:title,title:title,url:''});
+            if(spacesOnly) return;
+            if(folders) folders.ids[wi][si].forEach(function(id,i) {
+                var path=folders.paths[wi][si][i]||[];
                 data.push({type:'folder',id:id,window:context.id,space:sid,spaceTitle:title,
                     title:path.length?path[path.length-1]:'Untitled Folder',path:path,url:''});
             });
-        }
-        function addTabs(tabs,sid,title,windowTabs) {
-            var ids=tabs.id(),titles=tabs.title(),urls=tabs.url(),locations=tabs.location();
+            addTabs(tabs.ids[wi][si],tabs.titles[wi][si],tabs.urls[wi][si],tabs.locations[wi][si],sid,title);
+        });
+        // `locations` is null for Favorites, which were filtered by Crack.
+        function addTabs(ids,titles,urls,locations,sid,title) {
             ids.forEach(function(id,i) {
-                var kind=locations[i];
-                if(windowTabs && context.spaces.length && kind!=='topApp') return;
+                var kind=locations?locations[i]:'topApp';
                 if(!((kind==='topApp'&&cfg.top)||(kind==='pinned'&&cfg.pinned)||(kind==='unpinned'&&cfg.unpinned))) return;
                 data.push({type:kind,id:id,window:context.id,space:sid,spaceTitle:title,title:titles[i]||urls[i]||'Untitled Tab',url:urls[i]||''});
             });
